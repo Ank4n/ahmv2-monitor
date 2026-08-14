@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AHM v2 — Migration Monitor</title>
+<style>
+/* ── AHM v2 migration monitor ─────────────────────────────────────────────
+   Stateless frontend: the whole view is a pure fold over a JSONL event
+   stream (see README.md for the schema). Deliberately dark-only. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #0b0e11;
+  --surface: #12161b;
+  --inset: #0e1216;
+  --line: #232a32;
+  --ink: #d7dde3;
+  --muted: #7d8894;
+  --faint: #4d5761;
+  --rc: #ff4d94;      /* relay chain */
+  --ct: #2dd4c8;      /* coretime */
+  --ah: #8b9dff;      /* asset hub */
+  --ok: #3fe081;
+  --warn: #ffb454;
+  --bad: #ff5c5c;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, monospace;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.55 var(--mono);
+  font-variant-numeric: tabular-nums;
+  min-height: 100vh;
+  padding-bottom: 70px;
+}
+
+::selection { background: rgba(255, 77, 148, .3); }
+
+/* ── header ── */
+header {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 12px 20px; border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  position: sticky; top: 0; z-index: 20;
+}
+header h1 { font-size: 13px; font-weight: 700; letter-spacing: .12em; }
+header h1 .dim { color: var(--faint); font-weight: 400; }
+.src {
+  font-size: 11px; color: var(--muted);
+  border: 1px dashed var(--line); border-radius: 4px; padding: 2px 8px;
+  cursor: pointer;
+}
+.src:hover { border-color: var(--muted); }
+.src b { color: var(--ink); font-weight: 600; }
+.spacer { flex: 1; }
+.head-chip {
+  display: flex; align-items: center; gap: 6px;
+  background: var(--inset); border: 1px solid var(--line); border-radius: 4px;
+  padding: 3px 9px; font-size: 11.5px;
+}
+.head-chip .lbl { font-weight: 700; }
+.head-chip.rc .lbl { color: var(--rc); }
+.head-chip.ct .lbl { color: var(--ct); }
+.head-chip.ah .lbl { color: var(--ah); }
+
+/* ── layout ── */
+main { padding: 18px 20px; max-width: 1400px; margin: 0 auto; }
+#view-overview, #view-census { display: flex; flex-direction: column; gap: 14px; }
+.row { display: grid; grid-template-columns: 3fr 2fr; gap: 14px; align-items: stretch; }
+@media (max-width: 900px) { .row { grid-template-columns: 1fr; } }
+
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  padding: 14px 16px; overflow: hidden;
+}
+.card h2 {
+  font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 12px;
+  display: flex; align-items: baseline; gap: 8px;
+}
+.card h2 .sub { letter-spacing: 0; text-transform: none; font-weight: 400; color: var(--faint); }
+
+/* ── hero: RC TI → 0 ── */
+.hero { display: grid; grid-template-columns: 1fr 300px; gap: 20px; }
+@media (max-width: 900px) { .hero { grid-template-columns: 1fr; } }
+.chart-wrap { position: relative; }
+#chart { width: 100%; height: 190px; display: block; }
+.chart-note { position: absolute; top: 2px; right: 4px; font-size: 10px; color: var(--faint); }
+.hero-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: start; }
+.stat {
+  background: var(--inset); border: 1px solid var(--line); border-radius: 4px;
+  padding: 8px 10px;
+}
+.stat .k { font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.stat .v { font-size: 15px; font-weight: 700; margin-top: 1px; }
+.stat .v.rc { color: var(--rc); }
+.stat .v.ct { color: var(--ct); }
+.stat .v.warn { color: var(--warn); }
+.stat.wide { grid-column: 1 / -1; }
+
+/* ── stage rails ── */
+.rails { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.rail-title { font-size: 11px; font-weight: 700; margin-bottom: 6px; }
+.rail-title.rc { color: var(--rc); }
+.rail-title.ct { color: var(--ct); }
+.stage {
+  display: flex; align-items: center; gap: 8px; padding: 2px 6px;
+  color: var(--faint); font-size: 11.5px; border-left: 2px solid transparent;
+}
+.stage .mk { width: 10px; text-align: center; }
+.stage.done { color: var(--muted); }
+.stage.done .mk { color: var(--ok); }
+.stage.cur {
+  color: var(--ink); font-weight: 700;
+  border-left-color: var(--acc); background: color-mix(in srgb, var(--acc) 8%, transparent);
+}
+.stage.cur .mk { color: var(--acc); }
+.rail.rc-rail { --acc: var(--rc); }
+.rail.ct-rail { --acc: var(--ct); }
+@media (prefers-reduced-motion: no-preference) {
+  .stage.cur .mk { animation: blink 1.2s step-end infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+}
+.stage-detail { font-size: 10px; color: var(--faint); margin-top: 6px; word-break: break-all; }
+
+/* ── invariants ── */
+.inv { display: flex; flex-direction: column; gap: 6px; }
+.inv-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--inset); border: 1px solid var(--line); border-radius: 4px;
+  padding: 6px 10px; font-size: 11.5px;
+}
+.inv-row .expr { color: var(--muted); }
+.pill { font-size: 10px; font-weight: 700; padding: 1px 8px; border-radius: 9px; letter-spacing: .05em; }
+.pill.ok   { color: var(--ok);   background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.pill.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.pill.bad  { color: var(--bad);  background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.pill.mut  { color: var(--muted); background: color-mix(in srgb, var(--muted) 14%, transparent); }
+
+/* ── data pipelines ── */
+.pipes { display: flex; flex-direction: column; gap: 12px; }
+.pipe .pipe-head { display: flex; justify-content: space-between; font-size: 11.5px; margin-bottom: 3px; }
+.pipe .pipe-head .nm { font-weight: 700; }
+.pipe .pipe-head .nums { color: var(--muted); }
+.bar { height: 5px; background: var(--inset); border: 1px solid var(--line); border-radius: 3px; overflow: hidden; display: flex; }
+.bar .fill-ct { background: var(--ct); height: 100%; }
+.bar .fill-fly { background: var(--warn); height: 100%; }
+.pipe .legend { font-size: 9.5px; color: var(--faint); margin-top: 2px; }
+
+/* ── discrepancies ── */
+.disc-empty { color: var(--faint); font-size: 11.5px; }
+.disc-list { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
+.disc-row {
+  display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px;
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent);
+  border-radius: 4px; padding: 4px 9px;
+}
+.disc-row .what { color: var(--warn); font-weight: 600; }
+.disc-row.bad { background: color-mix(in srgb, var(--bad) 8%, transparent); border-color: color-mix(in srgb, var(--bad) 30%, transparent); }
+.disc-row.bad .what { color: var(--bad); }
+
+/* ── log ── */
+#log {
+  max-height: 220px; overflow-y: auto; font-size: 11px;
+  display: flex; flex-direction: column-reverse; gap: 0;
+  background: var(--inset); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px;
+}
+#log .ln { display: flex; gap: 8px; white-space: nowrap; }
+#log .seq { color: var(--faint); width: 44px; flex-shrink: 0; text-align: right; }
+#log .who { width: 70px; flex-shrink: 0; font-weight: 700; }
+#log .who.rc { color: var(--rc); } #log .who.ct { color: var(--ct); } #log .who.ah { color: var(--ah); }
+#log .kind { width: 190px; flex-shrink: 0; color: var(--ink); }
+#log .pay { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+#log .ln.warn .kind { color: var(--warn); }
+#log .ln.bad .kind { color: var(--bad); }
+#log .ln.stagek .kind { color: var(--rc); }
+
+/* ── replay bar ── */
+.replay {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
+  background: var(--surface); border-top: 1px solid var(--line);
+  display: flex; align-items: center; gap: 12px; padding: 9px 20px;
+}
+.replay button {
+  font: inherit; font-size: 12px; color: var(--ink); background: var(--inset);
+  border: 1px solid var(--line); border-radius: 4px; padding: 3px 10px; cursor: pointer;
+}
+.replay button:hover { border-color: var(--muted); }
+.replay button:focus-visible { outline: 2px solid var(--rc); outline-offset: 1px; }
+.replay button.live-on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.replay input[type="range"] { flex: 1; accent-color: var(--rc); cursor: pointer; }
+.replay .pos { font-size: 11px; color: var(--muted); min-width: 110px; text-align: right; }
+
+/* ── tabs ── */
+.tabs { display: flex; gap: 2px; }
+.tab {
+  font: inherit; font-size: 11px; letter-spacing: .1em; font-weight: 700;
+  color: var(--muted); background: none; border: 1px solid var(--line);
+  border-radius: 4px; padding: 3px 12px; cursor: pointer;
+}
+.tab:hover { color: var(--ink); }
+.tab:focus-visible { outline: 2px solid var(--rc); outline-offset: 1px; }
+.tab.on { color: var(--rc); border-color: color-mix(in srgb, var(--rc) 45%, transparent); background: color-mix(in srgb, var(--rc) 7%, transparent); }
+
+/* ── census tables ── */
+.census-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+@media (max-width: 1000px) { .census-grid { grid-template-columns: 1fr; } }
+.census-table-wrap { overflow-x: auto; }
+table.census { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+table.census th {
+  text-align: left; font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--muted); font-weight: 700; padding: 4px 8px; border-bottom: 1px solid var(--line);
+}
+table.census td { padding: 3px 8px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+table.census td.num, table.census th.num { text-align: right; }
+table.census .delta-drain { color: var(--ct); }
+table.census .delta-grow { color: var(--ok); }
+table.census .delta-bad { color: var(--warn); font-weight: 700; }
+table.census tr.leftover td { background: color-mix(in srgb, var(--warn) 6%, transparent); }
+table.census tr.unexpected td { background: color-mix(in srgb, var(--bad) 6%, transparent); }
+table.census td.pallet { font-weight: 600; }
+.census-note { font-size: 10px; color: var(--faint); margin-top: 8px; }
+
+.drop-hint {
+  border: 1px dashed var(--line); border-radius: 6px; padding: 40px 20px;
+  text-align: center; color: var(--muted); font-size: 12.5px;
+}
+.drop-hint code { color: var(--ink); }
+body.dragging .drop-hint, body.dragging header { outline: 2px dashed var(--rc); outline-offset: -2px; }
+a { color: var(--ct); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>AHM<span class="dim">v2</span> // MIGRATION MONITOR <span class="dim">RC→CT</span></h1>
+  <label class="src" id="src-label" title="click to load a .jsonl event stream">
+    src: <b id="src-name">none</b>
+    <input type="file" id="src-file" accept=".jsonl,.json,.txt" style="display:none">
+  </label>
+  <nav class="tabs">
+    <button class="tab on" id="tab-overview">OVERVIEW</button>
+    <button class="tab" id="tab-census">STORAGE CENSUS</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="head-chip rc"><span class="lbl">RC</span><span id="h-rc">—</span></div>
+  <div class="head-chip ct"><span class="lbl">CT</span><span id="h-ct">—</span></div>
+  <div class="head-chip ah"><span class="lbl">AH</span><span id="h-ah">—</span></div>
+</header>
+
+<main id="main" style="display:none">
+<div id="view-overview">
+  <section class="card">
+    <h2>RC total issuance → 0 <span class="sub">the definition-of-done metric</span></h2>
+    <div class="hero">
+      <div class="chart-wrap">
+        <svg id="chart" preserveAspectRatio="none"></svg>
+        <div class="chart-note" id="chart-note"></div>
+      </div>
+      <div class="hero-stats">
+        <div class="stat wide"><div class="k">RC total issuance</div><div class="v rc" id="s-rcti">—</div></div>
+        <div class="stat"><div class="k">burned on RC</div><div class="v" id="s-burned">—</div></div>
+        <div class="stat"><div class="k">kept on RC</div><div class="v" id="s-kept">—</div></div>
+        <div class="stat"><div class="k">minted on CT</div><div class="v ct" id="s-minted">—</div></div>
+        <div class="stat"><div class="k">in flight</div><div class="v warn" id="s-flight">—</div></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="row">
+    <section class="card">
+      <h2>State machines</h2>
+      <div class="rails">
+        <div class="rail rc-rail">
+          <div class="rail-title rc">RELAY CHAIN</div>
+          <div id="rc-rail"></div>
+          <div class="stage-detail" id="rc-stage-detail"></div>
+        </div>
+        <div class="rail ct-rail">
+          <div class="rail-title ct">CORETIME</div>
+          <div id="ct-rail"></div>
+          <div class="stage-detail" id="ct-stage-detail"></div>
+        </div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Invariants <span class="sub">checked at every probe</span></h2>
+      <div class="inv" id="inv"></div>
+    </section>
+  </div>
+
+  <div class="row">
+    <section class="card">
+      <h2>Data pipelines <span class="sub">drained from RC → landed on CT</span></h2>
+      <div class="pipes" id="pipes"></div>
+    </section>
+    <section class="card">
+      <h2>Discrepancies <span class="sub">parked, never invented, never dropped</span></h2>
+      <div id="disc"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Event stream</h2>
+    <div id="log"></div>
+  </section>
+</div>
+
+<div id="view-census" style="display:none">
+  <section class="card">
+    <h2>Per-pallet storage census <span class="sub">key counts before → after, from full trie scans in the test</span></h2>
+    <div id="census-content"></div>
+    <div class="census-note">
+      counts prove <em>presence</em>, not correctness — value-level conservation lives in the
+      invariants panel. classification: <span style="color:var(--ct)">drain-expected</span> ·
+      <span style="color:var(--ok)">growth-expected</span> ·
+      <span style="color:var(--warn)">leftover in a drain-expected pallet</span> ·
+      <span style="color:var(--bad)">unexpected change</span>
+    </div>
+  </section>
+</div>
+</main>
+
+<main id="empty">
+  <div class="drop-hint">
+    drop a <code>.jsonl</code> event stream anywhere, or click <code>src:</code> above.<br><br>
+    generate one from the e2e test:<br>
+    <code>AHM_EVENTS=events.jsonl just test full_migration_rc_to_ct</code>
+  </div>
+</main>
+
+<div class="replay">
+  <button id="rp-toggle" aria-label="play or pause">▶</button>
+  <button id="rp-speed" aria-label="playback speed">1×</button>
+  <button id="rp-live" aria-label="follow live" title="jump to the end and follow the file">LIVE</button>
+  <input type="range" id="rp-seek" min="0" max="0" step="1" value="0" aria-label="event position">
+  <span class="pos" id="rp-pos">0 / 0</span>
+</div>
+
+<script>
+'use strict';
+
+// ── RC/CT stage vocabularies (variant names as emitted in the stream) ──
+const RC_STAGES = ['Pending', 'Scheduled', 'WaitingForCt', 'AccountsInit', 'AccountsOngoing',
+  'AccountsDone', 'RegistrarInit', 'RegistrarOngoing', 'RegistrarDone', 'HrmpInit',
+  'HrmpOngoing', 'HrmpDone', 'CoolOff', 'MigrationDone'];
+const CT_STAGES = ['Pending', 'DataMigrationOngoing', 'MigrationDone'];
+
+const stageName = s => (s || '').split(/[ {(]/)[0];
+const DOT = v => (Number(v / 1000000n) / 10000).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' DOT';
+const big = v => BigInt(v ?? 0);
+
+// ── the fold: events[0..n] → view state ──
+function initial() {
+  return {
+    rc: { block: null, stage: 'Pending', stageRaw: 'Pending', ti: null, kept: 0n, migrated: 0n,
+          paras: null, hrmp: null },
+    ct: { block: null, stage: 'Pending', stageRaw: 'Pending', ti: null, minted: 0n,
+          reattributed: 0n, paras: 0, hrmp: 0, failedAccounts: 0, failedParas: 0 },
+    ah: { block: null, ti: null },
+    sent: { accounts: 0, paras: 0, hrmp: 0 },
+    recv: { accountsGood: 0, accountsBad: 0, parasGood: 0, parasBad: 0, hrmp: 0 },
+    shortfalls: [],           // {para_id, shortfall}
+    mqFailed: 0,
+    finish: null,             // {rc_kept, rc_migrated, ct_minted}
+    ti0: null, paras0: null, hrmp0: null,
+    tiSeries: [],             // [seq, ti] for the hero chart
+    census: { rc: { before: {}, after: {} }, ct: { before: {}, after: {} } },
+  };
+}
+
+function apply(s, ev) {
+  const p = ev.payload || {};
+  const c = ev.chain;
+  if (c === 'rc' || c === 'ct' || c === 'ah') s[c].block = ev.block;
+
+  switch (ev.kind) {
+    case 'stage':
+      s[c].stageRaw = p.new;
+      s[c].stage = stageName(p.new);
+      break;
+    case 'state':
+      if (c === 'rc') {
+        s.rc.ti = big(p.ti);
+        s.rc.kept = big(p.kept); s.rc.migrated = big(p.migrated);
+        s.rc.paras = p.paras; s.rc.hrmp = p.hrmp_channels;
+        if (s.ti0 === null) s.ti0 = s.rc.ti;
+        if (s.paras0 === null) s.paras0 = p.paras;
+        if (s.hrmp0 === null) s.hrmp0 = p.hrmp_channels;
+        s.tiSeries.push([ev.seq, s.rc.ti]);
+      } else if (c === 'ct') {
+        s.ct.ti = big(p.ti); s.ct.minted = big(p.minted);
+        s.ct.reattributed = big(p.reattributed);
+        s.ct.paras = p.paras; s.ct.hrmp = p.hrmp_channels;
+        s.ct.failedAccounts = p.failed_accounts; s.ct.failedParas = p.failed_paras;
+      } else if (c === 'ah') {
+        s.ah.ti = big(p.ti);
+      }
+      break;
+    case 'accounts_batch_sent': s.sent.accounts += p.count; break;
+    case 'registrar_batch_sent': s.sent.paras += p.count; break;
+    case 'hrmp_batch_sent': s.sent.hrmp += p.count; break;
+    case 'accounts_received': s.recv.accountsGood += p.good; s.recv.accountsBad += p.bad; break;
+    case 'registrar_received': s.recv.parasGood += p.good; s.recv.parasBad += p.bad; break;
+    case 'hrmp_received': s.recv.hrmp += p.count; break;
+    case 'deposit_shortfall_parked': s.shortfalls.push({ para_id: p.para_id, shortfall: big(p.shortfall) }); break;
+    case 'mq_failed': s.mqFailed += 1; break;
+    case 'storage_census':
+      if (s.census[c] && s.census[c][p.phase])
+        s.census[c][p.phase][p.pallet] = { keys: p.keys, bytes: p.bytes };
+      break;
+    case 'migration_finished':
+      s.finish = { rc_kept: big(p.rc_kept), rc_migrated: big(p.rc_migrated), ct_minted: big(p.ct_minted) };
+      break;
+    // Unknown kinds flow through untouched: the log still shows them.
+  }
+  return s;
+}
+
+// ── stream + playback state ──
+let events = [];            // parsed lines
+let cursor = 0;             // how many events are applied
+let playing = false, speed = 1, live = false, srcUrl = null, follow = null;
+const SPEEDS = [1, 4, 16, 64];
+let speedIdx = 0;
+
+function parse(text) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    try { out.push(JSON.parse(t)); } catch { /* tolerate torn tail lines while following */ }
+  }
+  return out;
+}
+
+function loadText(text, name) {
+  events = parse(text);
+  cursor = events.length;    // land on the end state; scrub back from there
+  document.getElementById('src-name').textContent = `${name} (${events.length} ev)`;
+  render();
+}
+
+// ── rendering ──
+const $ = id => document.getElementById(id);
+
+function foldTo(n) {
+  const s = initial();
+  for (let i = 0; i < n; i++) apply(s, events[i]);
+  return s;
+}
+
+function railHtml(stages, cur, done) {
+  return stages.map((st, i) => {
+    const idx = stages.indexOf(cur);
+    const cls = st === cur ? 'cur' : (idx > i || done) ? 'done' : '';
+    const mk = st === cur ? '▸' : cls === 'done' ? '✓' : '·';
+    return `<div class="stage ${cls}"><span class="mk">${mk}</span>${st}</div>`;
+  }).join('');
+}
+
+function invRow(expr, status, detail) {
+  const cls = status === true ? 'ok' : status === false ? 'bad' : status; // 'warn'/'mut' pass through
+  const txt = cls === 'ok' ? 'HOLDS' : cls === 'bad' ? 'BROKEN' : cls === 'warn' ? 'SETTLING' : 'N/A';
+  return `<div class="inv-row"><span class="expr">${expr}${detail ? ` <span style="color:var(--faint)">${detail}</span>` : ''}</span><span class="pill ${cls}">${txt}</span></div>`;
+}
+
+function pipe(name, drained, total, landed, sent) {
+  const pctL = total ? Math.min(100, 100 * landed / total) : 0;
+  const flying = Math.max(0, sent - landed);
+  const pctF = total ? Math.min(100 - pctL, 100 * flying / total) : 0;
+  const rcSide = drained == null ? '' :
+    drained === 0 ? ' · RC drained' : ` · ${drained.toLocaleString()} left on RC`;
+  return `<div class="pipe">
+    <div class="pipe-head"><span class="nm">${name}</span>
+      <span class="nums">${landed.toLocaleString()} landed · ${flying.toLocaleString()} in flight${rcSide}</span></div>
+    <div class="bar"><div class="fill-ct" style="width:${pctL}%"></div><div class="fill-fly" style="width:${pctF}%"></div></div>
+  </div>`;
+}
+
+function drawChart(s) {
+  const svg = $('chart');
+  const W = svg.clientWidth || 800, H = 190;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const pts = s.tiSeries;
+  if (pts.length < 2 || s.ti0 === null) { svg.innerHTML = ''; $('chart-note').textContent = ''; return; }
+  const lo = pts.reduce((m, p) => p[1] < m ? p[1] : m, pts[0][1]);
+  const hi = s.ti0;
+  const span = hi - lo > 0n ? hi - lo : 1n;
+  const x = i => 6 + (W - 12) * i / (pts.length - 1);
+  const y = v => 8 + (H - 30) * Number((hi - v) * 10000n / span) / 10000;
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
+  const last = pts[pts.length - 1];
+  // Kept-target line: where the RC settles (known once bookkeeping starts).
+  const keptY = s.rc.kept > 0n && s.rc.kept < hi ? y(s.rc.kept) : null;
+  svg.innerHTML = `
+    <line x1="0" y1="${H - 22}" x2="${W}" y2="${H - 22}" stroke="var(--line)" stroke-width="1"/>
+    ${keptY !== null ? `<line x1="0" y1="${keptY}" x2="${W}" y2="${keptY}" stroke="var(--faint)" stroke-width="1" stroke-dasharray="3 5"/>` : ''}
+    <path d="${line}" fill="none" stroke="var(--rc)" stroke-width="2"/>
+    <circle cx="${x(pts.length - 1)}" cy="${y(last[1])}" r="3.5" fill="var(--rc)"/>
+    <text x="6" y="${H - 8}" fill="var(--faint)" font-size="9" font-family="var(--mono)">start: ${DOT(hi)}</text>
+    <text x="${W - 6}" y="${H - 8}" fill="var(--rc)" font-size="9" text-anchor="end" font-family="var(--mono)">now: ${DOT(last[1])}</text>`;
+  $('chart-note').textContent = keptY !== null ? `dashed = kept-on-RC floor (${DOT(s.rc.kept)})` : '';
+}
+
+// ── storage census tab ──
+// Classification per chain: which pallets are *expected* to lose or gain keys. Everything
+// else changing is flagged. Data-driven so this stays reviewable in one place.
+const CENSUS_EXPECT = {
+  rc: {
+    drain: ['Registrar', 'Hrmp'],
+    change: ['System', 'Balances', 'Rc2Migrator', '(unattributed)'],
+  },
+  ct: {
+    drain: [],
+    change: ['CtMigrator', 'System', 'Balances', '(unattributed)'],
+  },
+};
+const KB = b => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+
+function censusTable(chain, label, data) {
+  const expect = CENSUS_EXPECT[chain];
+  const pallets = [...new Set([...Object.keys(data.before), ...Object.keys(data.after)])];
+  if (!pallets.length) return '';
+  const rows = pallets.map(p => {
+    const b = data.before[p] || { keys: 0, bytes: 0 };
+    const a = data.after[p] || { keys: 0, bytes: 0 };
+    return { p, b, a, d: a.keys - b.keys };
+  }).sort((x, y) => Math.abs(y.d) - Math.abs(x.d) || x.p.localeCompare(y.p));
+
+  const tr = rows.map(({ p, b, a, d }) => {
+    const isDrain = expect.drain.includes(p);
+    const isChange = expect.change.includes(p);
+    let rowCls = '', deltaCls = '', status = '';
+    if (isDrain && a.keys === 0 && b.keys > 0) { deltaCls = 'delta-drain'; status = 'drained ✓'; }
+    else if (isDrain && a.keys > 0) { rowCls = 'leftover'; deltaCls = 'delta-bad'; status = 'leftover!'; }
+    else if (d !== 0 && isChange) { deltaCls = d < 0 ? 'delta-drain' : 'delta-grow'; status = 'moved'; }
+    else if (d !== 0) { rowCls = 'unexpected'; deltaCls = 'delta-bad'; status = 'unexpected Δ'; }
+    else { status = ''; }
+    return `<tr class="${rowCls}">
+      <td class="pallet">${p}</td>
+      <td class="num">${b.keys.toLocaleString()}</td>
+      <td class="num">${a.keys.toLocaleString()}</td>
+      <td class="num ${deltaCls}">${d > 0 ? '+' : ''}${d.toLocaleString()}</td>
+      <td class="num">${KB(b.bytes)} → ${KB(a.bytes)}</td>
+      <td>${status}</td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="census-table-wrap">
+    <div class="rail-title ${chain}">${label}</div>
+    <table class="census">
+      <thead><tr><th>pallet</th><th class="num">keys before</th><th class="num">keys after</th><th class="num">Δ</th><th class="num">bytes</th><th>status</th></tr></thead>
+      <tbody>${tr}</tbody>
+    </table>
+  </div>`;
+}
+
+function renderCensus(s) {
+  const rc = censusTable('rc', 'RELAY CHAIN', s.census.rc);
+  const ct = censusTable('ct', 'CORETIME', s.census.ct);
+  $('census-content').innerHTML = (rc || ct)
+    ? `<div class="census-grid">${rc}${ct}</div>`
+    : `<div class="disc-empty">no storage_census lines at this cursor — the census is emitted
+       before the migration starts and after it finishes; scrub to the end, or regenerate the
+       stream with the latest test.</div>`;
+}
+
+// ── tab switching ──
+let view = 'overview';
+function setView(v) {
+  view = v;
+  $('view-overview').style.display = v === 'overview' ? '' : 'none';
+  $('view-census').style.display = v === 'census' ? '' : 'none';
+  $('tab-overview').classList.toggle('on', v === 'overview');
+  $('tab-census').classList.toggle('on', v === 'census');
+  render();
+}
+
+function render() {
+  const has = events.length > 0;
+  $('main').style.display = has ? '' : 'none';
+  $('empty').style.display = has ? 'none' : '';
+  $('rp-seek').max = events.length;
+  $('rp-seek').value = cursor;
+  $('rp-pos').textContent = `${cursor} / ${events.length}`;
+  $('rp-toggle').textContent = playing ? '⏸' : '▶';
+  $('rp-live').classList.toggle('live-on', live);
+  if (!has) return;
+
+  const s = foldTo(cursor);
+  if (view === 'census') renderCensus(s);
+
+  $('h-rc').textContent = s.rc.block !== null ? '#' + s.rc.block.toLocaleString() : '—';
+  $('h-ct').textContent = s.ct.block !== null ? '#' + s.ct.block.toLocaleString() : '—';
+  $('h-ah').textContent = s.ah.block !== null ? '#' + s.ah.block.toLocaleString() : '—';
+
+  // hero
+  $('s-rcti').textContent = s.rc.ti !== null ? DOT(s.rc.ti) : '—';
+  $('s-burned').textContent = DOT(s.rc.migrated);
+  $('s-kept').textContent = s.rc.kept > 0n ? DOT(s.rc.kept) : '—';
+  $('s-minted').textContent = DOT(s.ct.minted);
+  const flight = s.rc.migrated - s.ct.minted;
+  $('s-flight').textContent = DOT(flight > 0n ? flight : 0n);
+  drawChart(s);
+
+  // rails
+  $('rc-rail').innerHTML = railHtml(RC_STAGES, s.rc.stage, s.rc.stage === 'MigrationDone');
+  $('ct-rail').innerHTML = railHtml(CT_STAGES, s.ct.stage, s.ct.stage === 'MigrationDone');
+  $('rc-stage-detail').textContent = s.rc.stageRaw !== s.rc.stage ? s.rc.stageRaw : '';
+  $('ct-stage-detail').textContent = '';
+
+  // invariants
+  const started = s.ti0 !== null && s.rc.migrated > 0n;
+  const inv = [];
+  inv.push(invRow('kept + burned = TI₀', !started ? 'mut' : (s.rc.kept + s.rc.migrated === s.ti0),
+    started ? '' : ''));
+  inv.push(invRow('minted + in-flight = burned', !started ? 'mut' :
+    (s.ct.minted === s.rc.migrated ? true : flight > 0n ? 'warn' : false),
+    flight > 0n ? `(${DOT(flight)} flying)` : ''));
+  inv.push(invRow('paras: RC + CT = start', s.paras0 === null ? 'mut' :
+    (s.rc.paras + s.ct.paras + (s.sent.paras - s.recv.parasGood - s.recv.parasBad) === s.paras0 ? true : 'warn')));
+  inv.push(invRow('hrmp: RC + CT = start', s.hrmp0 === null ? 'mut' :
+    (s.rc.hrmp + s.ct.hrmp + (s.sent.hrmp - s.recv.hrmp) === s.hrmp0 ? true : 'warn')));
+  inv.push(invRow('message queues clean', s.mqFailed === 0, s.mqFailed ? `${s.mqFailed} failed` : ''));
+  if (s.finish) {
+    inv.push(invRow('finish: CT minted = RC burned', s.finish.ct_minted === s.finish.rc_migrated,
+      `(${DOT(s.finish.ct_minted)})`));
+  }
+  $('inv').innerHTML = inv.join('');
+
+  // pipelines
+  $('pipes').innerHTML = [
+    pipe('accounts', null, s.sent.accounts || null, s.recv.accountsGood, s.sent.accounts),
+    pipe('registrar paras', s.rc.paras, s.paras0, s.ct.paras, s.sent.paras),
+    pipe('hrmp channels', s.rc.hrmp, s.hrmp0, s.ct.hrmp, s.sent.hrmp),
+  ].join('') + `<div class="legend">■ landed on CT&nbsp;&nbsp;■ in flight (sent, not yet processed)&nbsp;&nbsp;— accounts total is unknown until the stage drains</div>`;
+
+  // discrepancies
+  const disc = [];
+  for (const sf of s.shortfalls) {
+    disc.push(`<div class="disc-row"><span class="what">deposit shortfall · para ${sf.para_id}</span><span>${DOT(sf.shortfall)} recorded but never held — parked</span></div>`);
+  }
+  if (s.recv.accountsBad > 0) disc.push(`<div class="disc-row bad"><span class="what">accounts parked</span><span>${s.recv.accountsBad} failed to integrate</span></div>`);
+  if (s.recv.parasBad > 0) disc.push(`<div class="disc-row bad"><span class="what">paras parked</span><span>${s.recv.parasBad} failed to integrate</span></div>`);
+  if (s.mqFailed > 0) disc.push(`<div class="disc-row bad"><span class="what">message queue</span><span>${s.mqFailed} messages failed processing</span></div>`);
+  $('disc').innerHTML = disc.length ? `<div class="disc-list">${disc.join('')}</div>` :
+    `<div class="disc-empty">none — every deposit re-attributed in full, no parked records</div>`;
+
+  // log: window around the cursor, newest first
+  const from = Math.max(0, cursor - 200);
+  let lines = '';
+  for (let i = from; i < cursor; i++) {
+    const ev = events[i];
+    const cls = ev.kind === 'stage' ? 'stagek' :
+      ev.kind === 'deposit_shortfall_parked' ? 'warn' :
+      ev.kind === 'mq_failed' ? 'bad' : '';
+    if (ev.kind === 'state') continue;   // probes clutter the log; they live in the panels
+    lines += `<div class="ln ${cls}"><span class="seq">${ev.seq}</span><span class="who ${ev.chain}">${ev.chain.toUpperCase()}#${ev.block}</span><span class="kind">${ev.kind}</span><span class="pay">${JSON.stringify(ev.payload)}</span></div>`;
+  }
+  $('log').innerHTML = lines; // column-reverse keeps newest visible at the top
+}
+
+// ── playback ──
+let lastTick = null;
+function frame(now) {
+  if (playing && events.length) {
+    if (lastTick !== null) {
+      const step = Math.max(1, Math.round((now - lastTick) / 50 * speed));
+      cursor = Math.min(events.length, cursor + step);
+      if (cursor >= events.length && !live) playing = false;
+      render();
+    }
+    lastTick = now;
+  } else {
+    lastTick = null;
+  }
+  requestAnimationFrame(frame);
+}
+
+// ── source loading ──
+async function tryFetch(url) {
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return false;
+    loadText(await res.text(), url);
+    srcUrl = url;
+    return true;
+  } catch { return false; }
+}
+
+function setLive(on) {
+  live = on;
+  if (follow) { clearInterval(follow); follow = null; }
+  if (on) {
+    cursor = events.length;
+    playing = false;
+    if (srcUrl) {
+      follow = setInterval(async () => {
+        try {
+          const res = await fetch(srcUrl, { cache: 'no-store' });
+          if (!res.ok) return;
+          const fresh = parse(await res.text());
+          if (fresh.length !== events.length) { events = fresh; cursor = events.length; }
+          render();
+        } catch { /* keep trying */ }
+      }, 1500);
+    }
+  }
+  render();
+}
+
+$('tab-overview').onclick = () => setView('overview');
+$('tab-census').onclick = () => setView('census');
+$('src-label').onclick = () => $('src-file').click();
+$('src-file').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  srcUrl = null; setLive(false);
+  loadText(await f.text(), f.name);
+};
+document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging'); });
+document.addEventListener('dragleave', () => document.body.classList.remove('dragging'));
+document.addEventListener('drop', async e => {
+  e.preventDefault(); document.body.classList.remove('dragging');
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  srcUrl = null; setLive(false);
+  loadText(await f.text(), f.name);
+});
+
+$('rp-toggle').onclick = () => {
+  const want = !playing;
+  if (want && cursor >= events.length) cursor = 0;
+  setLive(false);
+  playing = want;
+  render();
+};
+$('rp-speed').onclick = () => { speedIdx = (speedIdx + 1) % SPEEDS.length; speed = SPEEDS[speedIdx]; $('rp-speed').textContent = speed + '×'; };
+$('rp-live').onclick = () => setLive(!live);
+$('rp-seek').oninput = e => { cursor = parseInt(e.target.value, 10); playing = false; if (live) setLive(false); render(); };
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === ' ') { e.preventDefault(); $('rp-toggle').click(); }
+  if (e.key === 'ArrowRight') { cursor = Math.min(events.length, cursor + 1); render(); }
+  if (e.key === 'ArrowLeft') { cursor = Math.max(0, cursor - 1); render(); }
+});
+
+// Boot: try the conventional filenames, else wait for a drop.
+(async () => {
+  (await tryFetch('./events.jsonl')) || (await tryFetch('./events.sample.jsonl'));
+  render();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
