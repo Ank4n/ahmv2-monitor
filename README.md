@@ -55,17 +55,20 @@ One JSON object per line:
 | kind | chain | payload |
 |---|---|---|
 | `stage` | rc, ct | `{old, new}` — Debug-formatted stage; variant name is the prefix |
-| `state` (rc) | rc | `{stage, ti, kept, migrated, paras, hrmp_channels}` |
-| `state` (ct) | ct | `{stage, ti, minted, reattributed, paras, hrmp_channels, failed_accounts, failed_paras, parked_shortfalls}` |
-| `state` (ah) | ah | `{ti}` |
-| `accounts_batch_sent` | rc | `{count}` |
+| `state` (rc) | rc | `{stage, ti, kept, ct_reserved, ct_free, ah_free, paras, hrmp_channels}` — the destination-split tracker |
+| `state` (ct) | ct | `{stage, ti, minted, reattributed, reattributed_hrmp, paras, hrmp_channels, failed_accounts, failed_paras, failed_hrmp, parked_shortfalls, parked_hrmp_shortfalls}` |
+| `state` (ah) | ah | `{ti, checking}` — the checking account is AH's "DOT out on the RC" ledger; teleports drain it |
+| `accounts_batch_sent` | rc | `{count}` — CT-bound accounts (deposits + working buffer) |
+| `accounts_teleported` | rc | `{count, amount}` — free balances teleported to AH |
+| `account_held_back` | rc | `{who, free, reserved}` — unattributable reserve; kept whole on RC for the proxy stage |
 | `accounts_received` | ct | `{good, bad}` |
 | `registrar_batch_sent` | rc | `{count}` |
 | `registrar_received` | ct | `{good, bad}` |
 | `deposit_shortfall_parked` | ct | `{para_id, shortfall}` |
 | `hrmp_batch_sent` | rc | `{count}` |
 | `hrmp_received` | ct | `{count}` |
-| `migration_finished` | ct | `{rc_kept, rc_migrated, ct_minted}` |
+| `hrmp_shortfall_parked` | ct | `{sender, recipient, shortfall}` |
+| `migration_finished` | ct | `{rc_kept, rc_migrated, ct_minted}` — `rc_migrated` is the CT-bound burn only |
 | `mq_failed` | rc, ct | `{}` — a message-queue processing failure |
 | `storage_census` | rc, ct | `{phase: "before"\|"after", pallet, keys, bytes}` — one line per pallet from a full trie scan; pallets with zero keys emit no line (absence = 0). Feeds the STORAGE CENSUS tab. |
 

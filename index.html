@@ -100,6 +100,24 @@ main { padding: 18px 20px; max-width: 1400px; margin: 0 auto; }
 .stat .v.warn { color: var(--warn); }
 .stat.wide { grid-column: 1 / -1; }
 
+/* ── balance flows ── */
+.flows { display: flex; flex-direction: column; gap: 5px; }
+.flow {
+  display: grid; grid-template-columns: minmax(240px, 2fr) 130px minmax(120px, 3fr) 110px;
+  gap: 10px; align-items: center; font-size: 11.5px;
+  background: var(--inset); border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px;
+}
+@media (max-width: 800px) { .flow { grid-template-columns: 1fr 110px; } .flow .fbar { display: none; } .flow .fnote { display: none; } }
+.flow .fsrc { color: var(--muted); }
+.flow .fsrc b { color: var(--ink); font-weight: 600; }
+.flow .fsrc .arr { color: var(--faint); margin: 0 4px; }
+.flow .famt { font-weight: 700; text-align: right; }
+.flow .famt.ct { color: var(--ct); } .flow .famt.ah { color: var(--ah); }
+.flow .famt.rc { color: var(--rc); } .flow .famt.warn { color: var(--warn); }
+.flow .fbar { height: 4px; background: color-mix(in srgb, var(--line) 60%, transparent); border-radius: 2px; overflow: hidden; }
+.flow .fbar i { display: block; height: 100%; border-radius: 2px; }
+.flow .fnote { font-size: 10px; color: var(--faint); text-align: right; }
+
 /* ── stage rails ── */
 .rails { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .rail-title { font-size: 11px; font-weight: 700; margin-bottom: 6px; }
@@ -265,9 +283,15 @@ a { color: var(--ct); }
         <div class="stat"><div class="k">burned on RC</div><div class="v" id="s-burned">—</div></div>
         <div class="stat"><div class="k">kept on RC</div><div class="v" id="s-kept">—</div></div>
         <div class="stat"><div class="k">minted on CT</div><div class="v ct" id="s-minted">—</div></div>
+        <div class="stat"><div class="k">teleported to AH</div><div class="v" style="color:var(--ah)" id="s-teleported">—</div></div>
         <div class="stat"><div class="k">in flight</div><div class="v warn" id="s-flight">—</div></div>
       </div>
     </div>
+  </section>
+
+  <section class="card">
+    <h2>Balance flows <span class="sub">where every planck went, by source and destination</span></h2>
+    <div class="flows" id="flows"></div>
   </section>
 
   <div class="row">
@@ -356,14 +380,18 @@ const big = v => BigInt(v ?? 0);
 // ── the fold: events[0..n] → view state ──
 function initial() {
   return {
-    rc: { block: null, stage: 'Pending', stageRaw: 'Pending', ti: null, kept: 0n, migrated: 0n,
-          paras: null, hrmp: null },
+    rc: { block: null, stage: 'Pending', stageRaw: 'Pending', ti: null, kept: 0n,
+          ctReserved: 0n, ctFree: 0n, ahFree: 0n, paras: null, hrmp: null },
     ct: { block: null, stage: 'Pending', stageRaw: 'Pending', ti: null, minted: 0n,
-          reattributed: 0n, paras: 0, hrmp: 0, failedAccounts: 0, failedParas: 0 },
-    ah: { block: null, ti: null },
+          reattributed: 0n, reattributedHrmp: 0n, paras: 0, hrmp: 0,
+          failedAccounts: 0, failedParas: 0, failedHrmp: 0 },
+    ah: { block: null, ti: null, checking: null, checking0: null },
     sent: { accounts: 0, paras: 0, hrmp: 0 },
     recv: { accountsGood: 0, accountsBad: 0, parasGood: 0, parasBad: 0, hrmp: 0 },
+    teleported: { count: 0, amount: 0n },
+    heldBack: [],             // {who, free, reserved} — kept whole on RC for the proxy stage
     shortfalls: [],           // {para_id, shortfall}
+    hrmpShortfalls: [],       // {sender, recipient, shortfall}
     mqFailed: 0,
     finish: null,             // {rc_kept, rc_migrated, ct_minted}
     ti0: null, paras0: null, hrmp0: null,
@@ -371,6 +399,8 @@ function initial() {
     census: { rc: { before: {}, after: {} }, ct: { before: {}, after: {} } },
   };
 }
+// The RC-side total burned so far, by destination sum.
+const burnedOf = s => s.rc.ctReserved + s.rc.ctFree + s.rc.ahFree;
 
 function apply(s, ev) {
   const p = ev.payload || {};
@@ -385,7 +415,9 @@ function apply(s, ev) {
     case 'state':
       if (c === 'rc') {
         s.rc.ti = big(p.ti);
-        s.rc.kept = big(p.kept); s.rc.migrated = big(p.migrated);
+        s.rc.kept = big(p.kept);
+        s.rc.ctReserved = big(p.ct_reserved); s.rc.ctFree = big(p.ct_free);
+        s.rc.ahFree = big(p.ah_free);
         s.rc.paras = p.paras; s.rc.hrmp = p.hrmp_channels;
         if (s.ti0 === null) s.ti0 = s.rc.ti;
         if (s.paras0 === null) s.paras0 = p.paras;
@@ -394,11 +426,24 @@ function apply(s, ev) {
       } else if (c === 'ct') {
         s.ct.ti = big(p.ti); s.ct.minted = big(p.minted);
         s.ct.reattributed = big(p.reattributed);
+        s.ct.reattributedHrmp = big(p.reattributed_hrmp);
         s.ct.paras = p.paras; s.ct.hrmp = p.hrmp_channels;
         s.ct.failedAccounts = p.failed_accounts; s.ct.failedParas = p.failed_paras;
+        s.ct.failedHrmp = p.failed_hrmp;
       } else if (c === 'ah') {
         s.ah.ti = big(p.ti);
+        s.ah.checking = big(p.checking);
+        if (s.ah.checking0 === null) s.ah.checking0 = s.ah.checking;
       }
+      break;
+    case 'accounts_teleported':
+      s.teleported.count += p.count; s.teleported.amount += big(p.amount);
+      break;
+    case 'account_held_back':
+      s.heldBack.push({ who: p.who, free: big(p.free), reserved: big(p.reserved) });
+      break;
+    case 'hrmp_shortfall_parked':
+      s.hrmpShortfalls.push({ sender: p.sender, recipient: p.recipient, shortfall: big(p.shortfall) });
       break;
     case 'accounts_batch_sent': s.sent.accounts += p.count; break;
     case 'registrar_batch_sent': s.sent.paras += p.count; break;
@@ -599,13 +644,42 @@ function render() {
   $('h-ah').textContent = s.ah.block !== null ? '#' + s.ah.block.toLocaleString() : '—';
 
   // hero
+  const burned = burnedOf(s);
+  const ahArrived = s.ah.checking0 !== null ? s.ah.checking0 - s.ah.checking : 0n;
   $('s-rcti').textContent = s.rc.ti !== null ? DOT(s.rc.ti) : '—';
-  $('s-burned').textContent = DOT(s.rc.migrated);
+  $('s-burned').textContent = DOT(burned);
   $('s-kept').textContent = s.rc.kept > 0n ? DOT(s.rc.kept) : '—';
   $('s-minted').textContent = DOT(s.ct.minted);
-  const flight = s.rc.migrated - s.ct.minted;
+  $('s-teleported').textContent = DOT(s.rc.ahFree);
+  const flight = burned - s.ct.minted - ahArrived;
   $('s-flight').textContent = DOT(flight > 0n ? flight : 0n);
   drawChart(s);
+
+  // balance flows
+  const heldBackTotal = s.heldBack.reduce((a, h) => a + h.free + h.reserved, 0n);
+  const unattributed = s.rc.ctReserved - s.ct.reattributed - s.ct.reattributedHrmp;
+  const share = v => s.ti0 ? Number(v * 1000n / s.ti0) / 10 : 0;
+  const flow = (src, dst, amount, cls, color, note) =>
+    `<div class="flow">
+      <span class="fsrc">${src}<span class="arr">→</span><b>${dst}</b></span>
+      <span class="famt ${cls}">${DOT(amount)}</span>
+      <span class="fbar"><i style="width:${Math.min(100, share(amount) * 4)}%;background:${color}"></i></span>
+      <span class="fnote">${note || share(amount) + '% of TI₀'}</span>
+    </div>`;
+  $('flows').innerHTML = [
+    flow('unnamed reserve', 'RegistrarDeposit hold @ CT', s.ct.reattributed, 'ct', 'var(--ct)'),
+    flow('unnamed reserve', 'HrmpDeposit hold @ CT (sibl sovereigns)', s.ct.reattributedHrmp, 'ct', 'var(--ct)'),
+    flow('unnamed reserve', 'RcMigratedReserve @ CT (awaiting attribution)', unattributed > 0n ? unattributed : 0n, 'warn', 'var(--warn)',
+      unattributed > 0n ? 'stages will re-label' : 'fully attributed ✓'),
+    flow('free', 'CT working buffer (fees for para ops)', s.rc.ctFree, 'ct', 'var(--ct)'),
+    flow('free', `teleported to AH (${s.teleported.count} accounts)`, s.rc.ahFree, 'ah', 'var(--ah)',
+      s.ah.checking0 !== null ? `${DOT(ahArrived)} confirmed via checking acct` : ''),
+    flow('kept on RC', `held back whole, unattributable reserves (${s.heldBack.length} accounts)`, heldBackTotal, 'warn', 'var(--warn)',
+      'proxy stage will split these'),
+    flow('kept on RC', 'modules · dust · phantom issuance (no owning account)',
+      s.rc.kept > heldBackTotal ? s.rc.kept - heldBackTotal : 0n, 'rc', 'var(--rc)',
+      'phantom ≈ 21.65k needs a TI adjustment'),
+  ].join('');
 
   // rails
   $('rc-rail').innerHTML = railHtml(RC_STAGES, s.rc.stage, s.rc.stage === 'MigrationDone');
@@ -614,38 +688,49 @@ function render() {
   $('ct-stage-detail').textContent = '';
 
   // invariants
-  const started = s.ti0 !== null && s.rc.migrated > 0n;
+  const started = s.ti0 !== null && burned > 0n;
+  const ctBound = s.rc.ctReserved + s.rc.ctFree;
   const inv = [];
-  inv.push(invRow('kept + burned = TI₀', !started ? 'mut' : (s.rc.kept + s.rc.migrated === s.ti0),
+  inv.push(invRow('kept + burned = TI₀', !started ? 'mut' : (s.rc.kept + burned === s.ti0),
     started ? '' : ''));
-  inv.push(invRow('minted + in-flight = burned', !started ? 'mut' :
-    (s.ct.minted === s.rc.migrated ? true : flight > 0n ? 'warn' : false),
-    flight > 0n ? `(${DOT(flight)} flying)` : ''));
+  inv.push(invRow('CT minted = CT-bound burn', !started ? 'mut' :
+    (s.ct.minted === ctBound ? true : s.ct.minted < ctBound ? 'warn' : false),
+    s.ct.minted < ctBound ? `(${DOT(ctBound - s.ct.minted)} flying)` : ''));
+  inv.push(invRow('AH checking drained = teleported', !started ? 'mut' :
+    (ahArrived === s.rc.ahFree ? true : ahArrived < s.rc.ahFree ? 'warn' : false),
+    ahArrived < s.rc.ahFree ? `(${DOT(s.rc.ahFree - ahArrived)} flying)` : ''));
   inv.push(invRow('paras: RC + CT = start', s.paras0 === null ? 'mut' :
     (s.rc.paras + s.ct.paras + (s.sent.paras - s.recv.parasGood - s.recv.parasBad) === s.paras0 ? true : 'warn')));
   inv.push(invRow('hrmp: RC + CT = start', s.hrmp0 === null ? 'mut' :
     (s.rc.hrmp + s.ct.hrmp + (s.sent.hrmp - s.recv.hrmp) === s.hrmp0 ? true : 'warn')));
   inv.push(invRow('message queues clean', s.mqFailed === 0, s.mqFailed ? `${s.mqFailed} failed` : ''));
   if (s.finish) {
-    inv.push(invRow('finish: CT minted = RC burned', s.finish.ct_minted === s.finish.rc_migrated,
+    inv.push(invRow('finish: CT minted = CT-bound burn', s.finish.ct_minted === s.finish.rc_migrated,
       `(${DOT(s.finish.ct_minted)})`));
   }
   $('inv').innerHTML = inv.join('');
 
   // pipelines
   $('pipes').innerHTML = [
-    pipe('accounts', null, s.sent.accounts || null, s.recv.accountsGood, s.sent.accounts),
-    pipe('registrar paras', s.rc.paras, s.paras0, s.ct.paras, s.sent.paras),
-    pipe('hrmp channels', s.rc.hrmp, s.hrmp0, s.ct.hrmp, s.sent.hrmp),
-  ].join('') + `<div class="legend">■ landed on CT&nbsp;&nbsp;■ in flight (sent, not yet processed)&nbsp;&nbsp;— accounts total is unknown until the stage drains</div>`;
+    pipe('accounts → CT', null, s.sent.accounts || null, s.recv.accountsGood, s.sent.accounts),
+    pipe('registrar paras → CT', s.rc.paras, s.paras0, s.ct.paras, s.sent.paras),
+    pipe('hrmp channels → CT', s.rc.hrmp, s.hrmp0, s.ct.hrmp, s.sent.hrmp),
+  ].join('') + `<div class="legend">■ landed on CT&nbsp;&nbsp;■ in flight (sent, not yet processed)&nbsp;&nbsp;— the AH teleport lane lives in the balance-flows panel</div>`;
 
   // discrepancies
   const disc = [];
+  if (s.heldBack.length > 0) {
+    disc.push(`<div class="disc-row"><span class="what">held back on RC · ${s.heldBack.length} accounts</span><span>${DOT(heldBackTotal)} with unattributable reserves — proxy stage</span></div>`);
+  }
   for (const sf of s.shortfalls) {
     disc.push(`<div class="disc-row"><span class="what">deposit shortfall · para ${sf.para_id}</span><span>${DOT(sf.shortfall)} recorded but never held — parked</span></div>`);
   }
+  for (const sf of s.hrmpShortfalls) {
+    disc.push(`<div class="disc-row"><span class="what">hrmp shortfall · ${sf.sender}→${sf.recipient}</span><span>${DOT(sf.shortfall)} recorded but never held — parked</span></div>`);
+  }
   if (s.recv.accountsBad > 0) disc.push(`<div class="disc-row bad"><span class="what">accounts parked</span><span>${s.recv.accountsBad} failed to integrate</span></div>`);
   if (s.recv.parasBad > 0) disc.push(`<div class="disc-row bad"><span class="what">paras parked</span><span>${s.recv.parasBad} failed to integrate</span></div>`);
+  if (s.ct.failedHrmp > 0) disc.push(`<div class="disc-row bad"><span class="what">hrmp channels parked</span><span>${s.ct.failedHrmp} failed to integrate</span></div>`);
   if (s.mqFailed > 0) disc.push(`<div class="disc-row bad"><span class="what">message queue</span><span>${s.mqFailed} messages failed processing</span></div>`);
   $('disc').innerHTML = disc.length ? `<div class="disc-list">${disc.join('')}</div>` :
     `<div class="disc-empty">none — every deposit re-attributed in full, no parked records</div>`;
