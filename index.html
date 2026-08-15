@@ -85,8 +85,8 @@ main { padding: 18px 20px; max-width: 1400px; margin: 0 auto; }
 /* ── hero: RC TI → 0 ── */
 .hero { display: grid; grid-template-columns: 1fr 300px; gap: 20px; }
 @media (max-width: 900px) { .hero { grid-template-columns: 1fr; } }
-.chart-wrap { position: relative; }
-#chart { width: 100%; height: 190px; display: block; }
+.chart-wrap { position: relative; min-height: 210px; }
+#chart { width: 100%; height: 100%; min-height: 210px; display: block; position: absolute; inset: 0; }
 .chart-note { position: absolute; top: 2px; right: 4px; font-size: 10px; color: var(--faint); }
 .hero-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: start; }
 .stat {
@@ -537,27 +537,32 @@ function pipe(name, drained, total, landed, sent) {
 
 function drawChart(s) {
   const svg = $('chart');
-  const W = svg.clientWidth || 800, H = 190;
+  const W = svg.clientWidth || 800, H = svg.clientHeight || 210;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const pts = s.tiSeries;
   if (pts.length < 2 || s.ti0 === null) { svg.innerHTML = ''; $('chart-note').textContent = ''; return; }
-  const lo = pts.reduce((m, p) => p[1] < m ? p[1] : m, pts[0][1]);
+  // Absolute scale: y spans the full distance from TI₀ down to the target, 0 DOT — the chart
+  // shows how far the line still has to fall, not just how far it fell.
   const hi = s.ti0;
-  const span = hi - lo > 0n ? hi - lo : 1n;
   const x = i => 6 + (W - 12) * i / (pts.length - 1);
-  const y = v => 8 + (H - 30) * Number((hi - v) * 10000n / span) / 10000;
+  const y = v => 8 + (H - 30) * Number((hi - v) * 10000n / hi) / 10000;
+  const zeroY = y(0n);
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
   const last = pts[pts.length - 1];
-  // Kept-target line: where the RC settles (known once bookkeeping starts).
+  // Kept-floor line: where the RC settles with the current stages (known once bookkeeping starts).
   const keptY = s.rc.kept > 0n && s.rc.kept < hi ? y(s.rc.kept) : null;
+  const pctDone = Number((hi - last[1]) * 1000n / hi) / 10;
   svg.innerHTML = `
-    <line x1="0" y1="${H - 22}" x2="${W}" y2="${H - 22}" stroke="var(--line)" stroke-width="1"/>
+    <line x1="0" y1="${zeroY}" x2="${W}" y2="${zeroY}" stroke="var(--ok)" stroke-width="1" stroke-dasharray="1 3"/>
+    <text x="${W - 6}" y="${zeroY - 4}" fill="var(--ok)" font-size="9" text-anchor="end" font-family="var(--mono)">target: 0 DOT</text>
     ${keptY !== null ? `<line x1="0" y1="${keptY}" x2="${W}" y2="${keptY}" stroke="var(--faint)" stroke-width="1" stroke-dasharray="3 5"/>` : ''}
     <path d="${line}" fill="none" stroke="var(--rc)" stroke-width="2"/>
     <circle cx="${x(pts.length - 1)}" cy="${y(last[1])}" r="3.5" fill="var(--rc)"/>
-    <text x="6" y="${H - 8}" fill="var(--faint)" font-size="9" font-family="var(--mono)">start: ${DOT(hi)}</text>
-    <text x="${W - 6}" y="${H - 8}" fill="var(--rc)" font-size="9" text-anchor="end" font-family="var(--mono)">now: ${DOT(last[1])}</text>`;
-  $('chart-note').textContent = keptY !== null ? `dashed = kept-on-RC floor (${DOT(s.rc.kept)})` : '';
+    <line x1="${x(pts.length - 1)}" y1="${y(last[1])}" x2="${x(pts.length - 1)}" y2="${zeroY}" stroke="var(--rc)" stroke-width="1" stroke-dasharray="2 3" opacity="0.5"/>
+    <text x="6" y="${y(hi) + 10}" fill="var(--faint)" font-size="9" font-family="var(--mono)">start: ${DOT(hi)}</text>
+    <text x="${x(pts.length - 1) - 8}" y="${y(last[1]) - 7}" fill="var(--rc)" font-size="9" text-anchor="end" font-family="var(--mono)">${DOT(last[1])} to go</text>`;
+  $('chart-note').textContent =
+    `${pctDone}% of TI₀ off the RC` + (keptY !== null ? ` · dashed grey = current-stages floor (${DOT(s.rc.kept)})` : '');
 }
 
 // ── storage census tab ──
@@ -844,6 +849,7 @@ $('rp-toggle').onclick = () => {
 $('rp-speed').onclick = () => { speedIdx = (speedIdx + 1) % SPEEDS.length; speed = SPEEDS[speedIdx]; $('rp-speed').textContent = speed + '×'; };
 $('rp-live').onclick = () => setLive(!live);
 $('rp-seek').oninput = e => { cursor = parseInt(e.target.value, 10); playing = false; if (live) setLive(false); render(); };
+window.addEventListener('resize', () => render());
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   if (e.key === ' ') { e.preventDefault(); $('rp-toggle').click(); }
