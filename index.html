@@ -370,7 +370,8 @@ a { color: var(--ct); }
 // ── RC/CT stage vocabularies (variant names as emitted in the stream) ──
 const RC_STAGES = ['Pending', 'Scheduled', 'WaitingForCt', 'AccountsInit', 'AccountsOngoing',
   'AccountsDone', 'RegistrarInit', 'RegistrarOngoing', 'RegistrarDone', 'HrmpInit',
-  'HrmpOngoing', 'HrmpDone', 'CoolOff', 'MigrationDone'];
+  'HrmpOngoing', 'HrmpDone', 'ProxyInit', 'ProxyOngoing', 'ProxyDone', 'TiCorrection',
+  'CoolOff', 'MigrationDone'];
 const CT_STAGES = ['Pending', 'DataMigrationOngoing', 'MigrationDone'];
 
 const stageName = s => (s || '').split(/[ {(]/)[0];
@@ -381,7 +382,9 @@ const big = v => BigInt(v ?? 0);
 function initial() {
   return {
     rc: { block: null, stage: 'Pending', stageRaw: 'Pending', ti: null, kept: 0n,
-          ctReserved: 0n, ctFree: 0n, ahFree: 0n, paras: null, hrmp: null },
+          ctReserved: 0n, ctFree: 0n, ahFree: 0n, tiCorrected: 0n, paras: null, hrmp: null },
+    tiCorrection: null,       // {expected, unaccounted, burned} once the stage ran
+    tiAnomaly: null,          // {expected, unaccounted} if measured below expectation
     ct: { block: null, stage: 'Pending', stageRaw: 'Pending', ti: null, minted: 0n,
           reattributed: 0n, reattributedHrmp: 0n, paras: 0, hrmp: 0,
           failedAccounts: 0, failedParas: 0, failedHrmp: 0 },
@@ -417,7 +420,7 @@ function apply(s, ev) {
         s.rc.ti = big(p.ti);
         s.rc.kept = big(p.kept);
         s.rc.ctReserved = big(p.ct_reserved); s.rc.ctFree = big(p.ct_free);
-        s.rc.ahFree = big(p.ah_free);
+        s.rc.ahFree = big(p.ah_free); s.rc.tiCorrected = big(p.ti_corrected);
         s.rc.paras = p.paras; s.rc.hrmp = p.hrmp_channels;
         if (s.ti0 === null) s.ti0 = s.rc.ti;
         if (s.paras0 === null) s.paras0 = p.paras;
@@ -444,6 +447,12 @@ function apply(s, ev) {
       break;
     case 'hrmp_shortfall_parked':
       s.hrmpShortfalls.push({ sender: p.sender, recipient: p.recipient, shortfall: big(p.shortfall) });
+      break;
+    case 'ti_corrected':
+      s.tiCorrection = { expected: big(p.expected), unaccounted: big(p.unaccounted), burned: big(p.burned) };
+      break;
+    case 'ti_correction_anomaly':
+      s.tiAnomaly = { expected: big(p.expected), unaccounted: big(p.unaccounted) };
       break;
     case 'accounts_batch_sent': s.sent.accounts += p.count; break;
     case 'registrar_batch_sent': s.sent.paras += p.count; break;
@@ -676,9 +685,14 @@ function render() {
       s.ah.checking0 !== null ? `${DOT(ahArrived)} confirmed via checking acct` : ''),
     flow('kept on RC', `held back whole, unattributable reserves (${s.heldBack.length} accounts)`, heldBackTotal, 'warn', 'var(--warn)',
       'proxy stage will split these'),
-    flow('kept on RC', 'modules · dust · phantom issuance (no owning account)',
-      s.rc.kept > heldBackTotal ? s.rc.kept - heldBackTotal : 0n, 'rc', 'var(--rc)',
-      'phantom ≈ 21.65k needs a TI adjustment'),
+    flow('phantom issuance', 'burned by TI correction', s.rc.tiCorrected, 'rc', 'var(--rc)',
+      s.tiCorrection
+        ? (s.tiCorrection.unaccounted > s.tiCorrection.burned
+          ? `${DOT(s.tiCorrection.unaccounted - s.tiCorrection.burned)} above audit — left for investigation`
+          : 'audited amount, burned in full ✓')
+        : 'runs after the proxy stage'),
+    flow('kept on RC', 'modules · dust' + (s.tiCorrection ? '' : ' · phantom (pre-correction)'),
+      s.rc.kept > heldBackTotal ? s.rc.kept - heldBackTotal : 0n, 'rc', 'var(--rc)'),
   ].join('');
 
   // rails
@@ -691,8 +705,8 @@ function render() {
   const started = s.ti0 !== null && burned > 0n;
   const ctBound = s.rc.ctReserved + s.rc.ctFree;
   const inv = [];
-  inv.push(invRow('kept + burned = TI₀', !started ? 'mut' : (s.rc.kept + burned === s.ti0),
-    started ? '' : ''));
+  inv.push(invRow('kept + burned + TI-correction = TI₀', !started ? 'mut' :
+    (s.rc.kept + burned + s.rc.tiCorrected === s.ti0)));
   inv.push(invRow('CT minted = CT-bound burn', !started ? 'mut' :
     (s.ct.minted === ctBound ? true : s.ct.minted < ctBound ? 'warn' : false),
     s.ct.minted < ctBound ? `(${DOT(ctBound - s.ct.minted)} flying)` : ''));
@@ -731,6 +745,9 @@ function render() {
   if (s.recv.accountsBad > 0) disc.push(`<div class="disc-row bad"><span class="what">accounts parked</span><span>${s.recv.accountsBad} failed to integrate</span></div>`);
   if (s.recv.parasBad > 0) disc.push(`<div class="disc-row bad"><span class="what">paras parked</span><span>${s.recv.parasBad} failed to integrate</span></div>`);
   if (s.ct.failedHrmp > 0) disc.push(`<div class="disc-row bad"><span class="what">hrmp channels parked</span><span>${s.ct.failedHrmp} failed to integrate</span></div>`);
+  if (s.tiAnomaly) disc.push(`<div class="disc-row bad"><span class="what">TI correction anomaly</span><span>measured ${DOT(s.tiAnomaly.unaccounted)} unaccounted, below the audited ${DOT(s.tiAnomaly.expected)} — no known mechanism</span></div>`);
+  if (s.tiCorrection && s.tiCorrection.unaccounted > s.tiCorrection.burned)
+    disc.push(`<div class="disc-row"><span class="what">phantom remainder</span><span>${DOT(s.tiCorrection.unaccounted - s.tiCorrection.burned)} unaccounted beyond the audit — investigate</span></div>`);
   if (s.mqFailed > 0) disc.push(`<div class="disc-row bad"><span class="what">message queue</span><span>${s.mqFailed} messages failed processing</span></div>`);
   $('disc').innerHTML = disc.length ? `<div class="disc-list">${disc.join('')}</div>` :
     `<div class="disc-empty">none — every deposit re-attributed in full, no parked records</div>`;
