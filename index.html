@@ -370,7 +370,7 @@ a { color: var(--ct); }
 // ── RC/CT stage vocabularies (variant names as emitted in the stream) ──
 const RC_STAGES = ['Pending', 'Scheduled', 'WaitingForCt', 'AccountsInit', 'AccountsOngoing',
   'AccountsDone', 'ProxyInit', 'ProxyOngoing', 'ProxyDone', 'RegistrarInit',
-  'RegistrarOngoing', 'RegistrarDone', 'HrmpInit', 'HrmpOngoing', 'HrmpDone', 'TiCorrection',
+  'RegistrarOngoing', 'RegistrarDone', 'HrmpInit', 'HrmpOngoing', 'HrmpDone', 'Sweep', 'TiCorrection',
   'CoolOff', 'MigrationDone'];
 const CT_STAGES = ['Pending', 'DataMigrationOngoing', 'MigrationDone'];
 
@@ -393,6 +393,7 @@ function initial() {
     recv: { accountsGood: 0, accountsBad: 0, parasGood: 0, parasBad: 0, hrmp: 0,
             proxiesGood: 0, proxiesBad: 0 },
     refunded: { count: 0, amount: 0n },   // proxy deposits released → AH free
+    swept: { pots: 0n, dust: 0n, dustCount: 0 },  // treasury pot + reaped dust → AH buffer
     requestsSent: 0, requestsReceived: 0, // pending HRMP requests carried to CT
     teleported: { count: 0, amount: 0n },
     heldBack: [],             // {who, free, reserved} — kept whole on RC for the proxy stage
@@ -450,6 +451,8 @@ function apply(s, ev) {
       break;
     case 'proxy_batch_sent': s.sent.proxies += p.count; break;
     case 'proxies_received': s.recv.proxiesGood += p.good; s.recv.proxiesBad += p.bad; break;
+    case 'account_swept': s.swept.pots += big(p.amount); break;
+    case 'dust_swept': s.swept.dust += big(p.amount); s.swept.dustCount += p.count; break;
     case 'hrmp_requests_sent': s.requestsSent += p.count; break;
     case 'hrmp_requests_received': s.requestsReceived += p.count; break;
     case 'account_held_back':
@@ -696,6 +699,8 @@ function render() {
     flow('unnamed reserve', 'RcMigratedReserve @ CT (awaiting attribution)', unattributed > 0n ? unattributed : 0n, 'warn', 'var(--warn)',
       unattributed > 0n ? 'stages will re-label' : 'fully attributed ✓'),
     flow('free', 'CT working buffer (fees for para ops)', s.rc.ctFree, 'ct', 'var(--ct)'),
+    flow('leftover pots + dust', `swept to the AH treasury/buffer (${s.swept.dustCount} dust accounts)`,
+      s.swept.pots + s.swept.dust, 'ah', 'var(--ah)', 'treasury pot reactivated + reaped dust'),
     flow('unnamed reserve', `refunded proxy deposits (${s.refunded.count} accounts)`,
       s.refunded.amount, 'ah', 'var(--ah)', 'released → rides the AH teleport lane'),
     flow('free', `teleported to AH (${s.teleported.count} accounts)`, s.rc.ahFree, 'ah', 'var(--ah)',

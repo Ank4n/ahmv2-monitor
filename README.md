@@ -73,6 +73,8 @@ One JSON object per line:
 | `proxies_received` | ct | `{good, bad}` — written into the real proxy pallet, deposit-backed at CT rates |
 | `hrmp_requests_sent` | rc | `{count}` — pending open-channel requests carried to CT |
 | `hrmp_requests_received` | ct | `{count}` — stored in the placeholder map, sender deposits re-labelled `HrmpDeposit` |
+| `account_swept` | rc | `{who, amount}` — leftover pot (treasury, …) emptied to the AH treasury/buffer |
+| `dust_swept` | rc | `{count, amount}` — below-ED accounts reaped, sum to the AH treasury/buffer |
 | `ti_corrected` | rc | `{expected, unaccounted, burned}` — phantom-issuance burn: `burned = min(expected, unaccounted)`; a remainder stays for investigation |
 | `ti_correction_anomaly` | rc | `{expected, unaccounted}` — measured phantom BELOW the audited expectation; observability alarm |
 | `migration_finished` | ct | `{rc_kept, rc_migrated, ct_minted}` — `rc_migrated` is the CT-bound burn only |
