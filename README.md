@@ -56,7 +56,7 @@ One JSON object per line:
 |---|---|---|
 | `stage` | rc, ct | `{old, new}` — Debug-formatted stage; variant name is the prefix |
 | `state` (rc) | rc | `{stage, ti, kept, ct_reserved, ct_free, ah_free, ti_corrected, paras, hrmp_channels}` — the destination-split tracker |
-| `state` (ct) | ct | `{stage, ti, minted, reattributed, reattributed_hrmp, paras, hrmp_channels, failed_accounts, failed_paras, failed_hrmp, parked_shortfalls, parked_hrmp_shortfalls}` |
+| `state` (ct) | ct | `{stage, ti, minted, reattributed, reattributed_hrmp, paras, hrmp_channels, hrmp_requests, failed_accounts, failed_paras, failed_hrmp, parked_shortfalls, parked_hrmp_shortfalls}` |
 | `state` (ah) | ah | `{ti, checking}` — the checking account is AH's "DOT out on the RC" ledger; teleports drain it |
 | `accounts_batch_sent` | rc | `{count}` — CT-bound accounts (deposits + working buffer) |
 | `accounts_teleported` | rc | `{count, amount}` — free balances teleported to AH |
@@ -68,6 +68,11 @@ One JSON object per line:
 | `hrmp_batch_sent` | rc | `{count}` |
 | `hrmp_received` | ct | `{count}` |
 | `hrmp_shortfall_parked` | ct | `{sender, recipient, shortfall}` |
+| `deposit_refunded` | rc | `{who, amount}` — proxy deposit released; travels to AH as free |
+| `proxy_batch_sent` | rc | `{count}` — manager-linked proxy sets to CT |
+| `proxies_received` | ct | `{good, bad}` — written into the real proxy pallet, deposit-backed at CT rates |
+| `hrmp_requests_sent` | rc | `{count}` — pending open-channel requests carried to CT |
+| `hrmp_requests_received` | ct | `{count}` — stored in the placeholder map, sender deposits re-labelled `HrmpDeposit` |
 | `ti_corrected` | rc | `{expected, unaccounted, burned}` — phantom-issuance burn: `burned = min(expected, unaccounted)`; a remainder stays for investigation |
 | `ti_correction_anomaly` | rc | `{expected, unaccounted}` — measured phantom BELOW the audited expectation; observability alarm |
 | `migration_finished` | ct | `{rc_kept, rc_migrated, ct_minted}` — `rc_migrated` is the CT-bound burn only |

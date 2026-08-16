@@ -369,8 +369,8 @@ a { color: var(--ct); }
 
 // ── RC/CT stage vocabularies (variant names as emitted in the stream) ──
 const RC_STAGES = ['Pending', 'Scheduled', 'WaitingForCt', 'AccountsInit', 'AccountsOngoing',
-  'AccountsDone', 'RegistrarInit', 'RegistrarOngoing', 'RegistrarDone', 'HrmpInit',
-  'HrmpOngoing', 'HrmpDone', 'ProxyInit', 'ProxyOngoing', 'ProxyDone', 'TiCorrection',
+  'AccountsDone', 'ProxyInit', 'ProxyOngoing', 'ProxyDone', 'RegistrarInit',
+  'RegistrarOngoing', 'RegistrarDone', 'HrmpInit', 'HrmpOngoing', 'HrmpDone', 'TiCorrection',
   'CoolOff', 'MigrationDone'];
 const CT_STAGES = ['Pending', 'DataMigrationOngoing', 'MigrationDone'];
 
@@ -389,8 +389,11 @@ function initial() {
           reattributed: 0n, reattributedHrmp: 0n, paras: 0, hrmp: 0,
           failedAccounts: 0, failedParas: 0, failedHrmp: 0 },
     ah: { block: null, ti: null, checking: null, checking0: null },
-    sent: { accounts: 0, paras: 0, hrmp: 0 },
-    recv: { accountsGood: 0, accountsBad: 0, parasGood: 0, parasBad: 0, hrmp: 0 },
+    sent: { accounts: 0, paras: 0, hrmp: 0, proxies: 0 },
+    recv: { accountsGood: 0, accountsBad: 0, parasGood: 0, parasBad: 0, hrmp: 0,
+            proxiesGood: 0, proxiesBad: 0 },
+    refunded: { count: 0, amount: 0n },   // proxy deposits released → AH free
+    requestsSent: 0, requestsReceived: 0, // pending HRMP requests carried to CT
     teleported: { count: 0, amount: 0n },
     heldBack: [],             // {who, free, reserved} — kept whole on RC for the proxy stage
     shortfalls: [],           // {para_id, shortfall}
@@ -442,6 +445,13 @@ function apply(s, ev) {
     case 'accounts_teleported':
       s.teleported.count += p.count; s.teleported.amount += big(p.amount);
       break;
+    case 'deposit_refunded':
+      s.refunded.count += 1; s.refunded.amount += big(p.amount);
+      break;
+    case 'proxy_batch_sent': s.sent.proxies += p.count; break;
+    case 'proxies_received': s.recv.proxiesGood += p.good; s.recv.proxiesBad += p.bad; break;
+    case 'hrmp_requests_sent': s.requestsSent += p.count; break;
+    case 'hrmp_requests_received': s.requestsReceived += p.count; break;
     case 'account_held_back':
       s.heldBack.push({ who: p.who, free: big(p.free), reserved: big(p.reserved) });
       break;
@@ -686,6 +696,8 @@ function render() {
     flow('unnamed reserve', 'RcMigratedReserve @ CT (awaiting attribution)', unattributed > 0n ? unattributed : 0n, 'warn', 'var(--warn)',
       unattributed > 0n ? 'stages will re-label' : 'fully attributed ✓'),
     flow('free', 'CT working buffer (fees for para ops)', s.rc.ctFree, 'ct', 'var(--ct)'),
+    flow('unnamed reserve', `refunded proxy deposits (${s.refunded.count} accounts)`,
+      s.refunded.amount, 'ah', 'var(--ah)', 'released → rides the AH teleport lane'),
     flow('free', `teleported to AH (${s.teleported.count} accounts)`, s.rc.ahFree, 'ah', 'var(--ah)',
       s.ah.checking0 !== null ? `${DOT(ahArrived)} confirmed via checking acct` : ''),
     flow('kept on RC', `held back whole, unattributable reserves (${s.heldBack.length} accounts)`, heldBackTotal, 'warn', 'var(--warn)',
@@ -732,8 +744,10 @@ function render() {
   // pipelines
   $('pipes').innerHTML = [
     pipe('accounts → CT', null, s.sent.accounts || null, s.recv.accountsGood, s.sent.accounts),
+    pipe('manager proxies → CT', null, s.sent.proxies || null, s.recv.proxiesGood, s.sent.proxies),
     pipe('registrar paras → CT', s.rc.paras, s.paras0, s.ct.paras, s.sent.paras),
     pipe('hrmp channels → CT', s.rc.hrmp, s.hrmp0, s.ct.hrmp, s.sent.hrmp),
+    pipe('hrmp requests → CT', null, s.requestsSent || null, s.requestsReceived, s.requestsSent),
   ].join('') + `<div class="legend">■ landed on CT&nbsp;&nbsp;■ in flight (sent, not yet processed)&nbsp;&nbsp;— the AH teleport lane lives in the balance-flows panel</div>`;
 
   // discrepancies
